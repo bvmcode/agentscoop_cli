@@ -103,6 +103,33 @@ def test_parallel_tools_and_propagated_error():
     assert "Done" not in output
 
 
+def test_finished_stream_close_is_not_a_failure():
+    console = terminal()
+    root, policy = uuid4(), uuid4()
+    handler = TraceHandler(console=console)
+    handler.on_chain_start(None, {"claim": "synthetic"}, name="LangGraph", run_id=root)
+    handler.on_chain_start(None, {}, name="policy", parent_run_id=root, run_id=policy)
+    handler.on_chain_end({"route": "review"}, run_id=policy)
+    handler.on_chain_error(GeneratorExit(), run_id=root)
+    output = console.file.getvalue()
+    assert "policy" in output and "route=review" in output
+    assert "Done" in output
+    assert "Failed" not in output and "GeneratorExit" not in output
+
+
+def test_abandoned_stream_stays_a_failure():
+    console = terminal()
+    root, model = uuid4(), uuid4()
+    handler = TraceHandler(console=console)
+    handler.on_chain_start(None, {}, name="LangGraph", run_id=root)
+    handler.on_chat_model_start(
+        {}, [[HumanMessage("in progress")]], name="local", parent_run_id=root, run_id=model
+    )
+    handler.on_chain_error(GeneratorExit(), run_id=root)
+    output = console.file.getvalue()
+    assert "GeneratorExit" in output and "Failed" in output and "1 error" in output
+
+
 def test_metadata_mode_omits_content_even_with_tokens_and_errors():
     console = terminal(color=True)
     model, tool = uuid4(), uuid4()

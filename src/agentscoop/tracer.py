@@ -48,6 +48,7 @@ class _Run:
     step: Step
     trace: _Trace
     prompt: str
+    parent_id: UUID | None
 
 
 def _name(kind: str, serialized: dict | None, kwargs: dict) -> str:
@@ -119,7 +120,7 @@ class TraceHandler(BaseCallbackHandler):
                 name += f" #{trace.counts[kind]}"
             step = Step(kind, name, depth, perf_counter())
             prompt = "" if self.metadata_only else preview(value, self.max_chars)
-            self._runs[run_id] = _Run(step, trace, prompt)
+            self._runs[run_id] = _Run(step, trace, prompt, parent_id)
             self._last = run_id
             self.started = True
             if kind == "tool":
@@ -147,7 +148,14 @@ class TraceHandler(BaseCallbackHandler):
             elapsed = perf_counter() - step.started
             active = next(reversed(self._runs.values()), None)
             self._timeline.focus(active.step if active else None)
-            failed = error is not None
+            # graph.stream() raises GeneratorExit when the caller returns after the
+            # last step. That is the consumer closing a finished stream, not a failure.
+            closed = (
+                isinstance(error, GeneratorExit)
+                and step.kind == "chain"
+                and not self._has_open_descendant(run_id)
+            )
+            failed = error is not None and not closed
             propagated = failed and step.kind == "chain" and id(error) == trace.last_error
             if failed:
                 if not propagated:
@@ -172,6 +180,18 @@ class TraceHandler(BaseCallbackHandler):
             trace.last_result = result or trace.last_result
             if step.depth == 0:
                 self._timeline.finish(trace.summary(), elapsed, failed=failed)
+
+    def _has_open_descendant(self, run_id: UUID) -> bool:
+        parents = {run_id}
+        while True:
+            children = {
+                child_id
+                for child_id, child in self._runs.items()
+                if child.parent_id in parents and child_id not in parents
+            }
+            if not children:
+                return len(parents) > 1
+            parents.update(children)
 
     def on_chain_start(self, serialized: dict | None, inputs: Any, **kwargs: Any) -> None:
         self._begin("chain", serialized, inputs, kwargs)
